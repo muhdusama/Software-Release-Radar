@@ -1,9 +1,11 @@
 """Characterise SDK capabilities relied upon by the MCP security boundary."""
+import re
 import unittest
 import asyncio
 import socket
 import threading
 from importlib.metadata import version
+from pathlib import Path
 
 import httpx2
 import uvicorn
@@ -19,11 +21,36 @@ from starlette.responses import JSONResponse
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def satisfies_requirement(installed: str, requirement: str) -> bool:
+    def parts(value: str) -> tuple[int, ...]:
+        return tuple(int(part) for part in value.split('.'))
+
+    def compare(left: tuple[int, ...], right: tuple[int, ...]) -> int:
+        width = max(len(left), len(right))
+        left += (0,) * (width - len(left))
+        right += (0,) * (width - len(right))
+        return (left > right) - (left < right)
+
+    current = parts(installed)
+    checks = {op: compare(current, parts(value)) for op, value in
+              re.findall(r'(>=|<=|==|>|<)([0-9][0-9.]*)', requirement)}
+    allowed = {'>=': lambda result: result >= 0, '<=': lambda result: result <= 0,
+               '==': lambda result: result == 0, '>': lambda result: result > 0,
+               '<': lambda result: result < 0}
+    return bool(checks) and all(allowed[op](result) for op, result in checks.items())
+
+
 class SDKCompatibilityTests(unittest.TestCase):
     def test_supported_sdk_exposes_native_server(self):
         from mcp.server import MCPServer
 
-        self.assertTrue(version('mcp').startswith('2.3.'))
+        requirement = next(line.strip() for line in (ROOT / 'requirements.txt').read_text().splitlines()
+                           if line.strip().lower().startswith('mcp>='))
+        self.assertTrue(satisfies_requirement(version('mcp'), requirement),
+                        f'mcp {version("mcp")} does not satisfy {requirement}')
         self.assertIsNotNone(MCPServer('Radar compatibility'))
 
 
