@@ -94,10 +94,11 @@ a fixed global limit of 200 per ten-minute window; valid keys are not blocked
 by the invalid-authentication bucket.
 Browser and scheduler quotas are unchanged. Schema changes are additive and
 idempotent; disabling the profile does not remove keys or other stored data.
-The MCP uvicorn process also limits concurrent connections/tasks to 32,
-including authenticated GET/SSE and subscription streams. Saturation returns
-503 and can temporarily affect MCP liveness; it does not affect the separate
-web service. The invalid-authentication limiter is SQLite-backed: it bounds
+The MCP uvicorn process also limits concurrent connections/tasks to 32.
+Saturation returns 503 and can temporarily affect MCP liveness; it does not
+affect the separate web service. In stateless HTTP mode the SDK serves POST
+only: GET `/mcp`, including GET/SSE stream requests, returns 405 with
+`Allow: POST`. The invalid-authentication limiter is SQLite-backed: it bounds
 stored failures and response quotas, not incoming request/database write rate.
 
 ## Read tools and operation side effects
@@ -181,9 +182,11 @@ async def main():
 asyncio.run(main())
 ```
 
-The transport uses stateless HTTP and JSON POST responses. Authenticated
-GET/SSE is SDK-native and shares the process connection cap. Inaccessible
-tools are absent from discovery and behave like unknown names at dispatch.
+The transport uses stateless HTTP and JSON POST responses. The installed SDK
+serves POST only in stateless mode, so GET `/mcp` requests, including GET/SSE
+streams, receive 405 with `Allow: POST` and share the process connection cap.
+Inaccessible tools are absent from discovery and behave like unknown names at
+dispatch.
 API keys are revalidated on each request/message and mutation; last-used
 metadata is updated at most once a minute, not an activity ledger.
 

@@ -21,7 +21,7 @@ from radar import mcp_server
 
 
 class MCPTransportTests(unittest.IsolatedAsyncioTestCase):
-    async def test_server_bounds_connections_and_long_lived_streams(self):
+    async def test_server_bounds_connections_and_rejects_get_streams(self):
         import uvicorn
         with patch.dict(os.environ, {'RADAR_MCP_ALLOW_HTTP': 'true'}), patch('radar.mcp_server.uvicorn.run') as run:
             mcp_server.main()
@@ -35,7 +35,7 @@ class MCPTransportTests(unittest.IsolatedAsyncioTestCase):
         server = uvicorn.Server(config)
         thread = threading.Thread(target=lambda: server.run(sockets=[sock]), daemon=True)
         thread.start()
-        responses = []
+        held = []
         try:
             for _ in range(100):
                 if server.started:
@@ -46,15 +46,35 @@ class MCPTransportTests(unittest.IsolatedAsyncioTestCase):
                     limits=httpx2.Limits(max_connections=40, max_keepalive_connections=0),
                     headers={'Host': 'radar.example.invalid', 'Authorization': 'Bearer ' + self.key,
                              'Accept': 'text/event-stream'}) as client:
+                # Stateless mode serves POST only; long-lived GET/SSE streams are not available.
+                self.assertEqual((await client.get(f'http://127.0.0.1:{port}/mcp')).status_code, 405)
                 try:
                     for _ in range(32):
-                        response = await client.send(client.build_request('GET', f'http://127.0.0.1:{port}/mcp'), stream=True)
-                        responses.append(response)
-                    self.assertIn(200, [r.status_code for r in responses])
-                    self.assertIn(503, [r.status_code for r in responses])
+                        _, writer = await asyncio.open_connection('127.0.0.1', port)
+                        held.append(writer)
+                        writer.write(b'POST /mcp HTTP/1.1\r\nHost: radar.example.invalid\r\n'
+                            b'Authorization: Bearer ' + self.key.encode() + b'\r\n'
+                            b'Content-Type: application/json\r\nAccept: application/json\r\n'
+                            b'Content-Length: 131072\r\n\r\n{')
+                        await writer.drain()
+                    saturated = None
+                    for _ in range(100):
+                        saturated = await client.get(f'http://127.0.0.1:{port}/healthz')
+                        if saturated.status_code == 503:
+                            break
+                        await asyncio.sleep(.02)
+                    self.assertEqual(saturated.status_code, 503)
                 finally:
-                    for response in responses:
-                        await response.aclose()
+                    for writer in held:
+                        writer.close()
+                        await writer.wait_closed()
+                released = None
+                for _ in range(100):
+                    released = await client.get(f'http://127.0.0.1:{port}/healthz')
+                    if released.status_code == 200:
+                        break
+                    await asyncio.sleep(.02)
+                self.assertEqual(released.status_code, 200)
         finally:
             server.should_exit = True
             await asyncio.to_thread(thread.join, 5)
